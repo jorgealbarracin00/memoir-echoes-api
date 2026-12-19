@@ -1,4 +1,23 @@
-import { acceptedQuote, echoMessages, InvalidEchoRequest } from "./echoPrompt.js";
+import { echoMessages, InvalidEchoRequest } from "./echoPrompt.js";
+
+// A date in one scene does not date the other scenes in the same memory.
+// When a dated summary imports details from another sentence, prefer the
+// short dated sentence the reader can already see. Never splice the story.
+function datedSummary(summary, echo) {
+  const years = summary.match(/\b\d{4}\b/g);
+  if (years?.length !== 1) return summary;
+  const [year] = years;
+  const sentences = Array.from(new Intl.Segmenter("und", { granularity: "sentence" }).segment(echo),
+    part => part.segment.trim());
+  const dated = sentences.filter(line => line.includes(year));
+  if (dated.length !== 1 || dated[0].length > 220 || dated[0].match(/\b\d{4}\b/g)?.length !== 1) return summary;
+  const words = text => new Set(text.normalize().toLowerCase().match(/\p{L}{4,}/gu));
+  const local = words(dated[0]);
+  const story = words(echo);
+  const mentioned = [...words(summary)].filter(word => story.has(word));
+  const outside = mentioned.filter(word => !local.has(word));
+  return outside.length > mentioned.length / 2 ? dated[0] : summary;
+}
 
 export async function generateEcho(req, res, openai) {
   res.set("Cache-Control", "no-store");
@@ -30,22 +49,37 @@ export async function generateEcho(req, res, openai) {
       ? parsed.profileUpdate
       : {};
 
-    // Private background must never supply people, places or dates to the book.
-    // Accept only verbatim source spans for these fields when a reference is used.
-    const source = req.body.biography?.trim() ? req.body.transcript.normalize().toLowerCase() : null;
-    const fromSource = value => typeof value === "string" &&
-      (!source || (value.trim() && source.includes(value.normalize().toLowerCase())));
-    const mentions = values => Array.isArray(values) ? values.filter(fromSource) : [];
+    // A translated name can occur only in the edited text. Keep either spelling
+    // without admitting unrelated metadata or fragments of longer words.
+    const fold = value => value.normalize("NFC").toLowerCase().replace(/\s+/gu, " ").trim();
+    const sources = [fold(req.body.transcript), fold(parsed.echo)];
+    const summary = typeof parsed.summary === "string" ? parsed.summary : "";
+    const present = value => {
+      if (typeof value !== "string" || !value.trim()) return false;
+      const term = fold(value);
+      if (/\p{Script=Han}/u.test(term)) return sources.some(text => text.includes(term));
+      const escaped = term.replace(/[.*+?^$()|[\]\\]/g, "\\$&");
+      const pattern = new RegExp("(?<![\\p{L}\\p{N}])" + escaped + "(?![\\p{L}\\p{N}])", "u");
+      return sources.some(text => pattern.test(text));
+    };
+    const mentions = values => {
+      const seen = new Set();
+      return Array.isArray(values) ? values.filter(present).map(value => value.trim()).filter(value => {
+        const key = fold(value);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }) : [];
+    };
 
     return res.json({
-      biographySuggestion: acceptedQuote(parsed.biographySuggestion, req.body),
       title: parsed.title,
       echo: parsed.echo,
-      summary: parsed.summary ?? "",
+      summary: req.body.narrativeStyle ? datedSummary(summary, parsed.echo) : summary,
       tags: Array.isArray(parsed.tags) ? parsed.tags : [],
       people: mentions(parsed.people),
       places: mentions(parsed.places),
-      timePeriod: fromSource(parsed.timePeriod) ? parsed.timePeriod : "",
+      timePeriod: present(parsed.timePeriod) ? parsed.timePeriod : "",
       narratorObservation: parsed.narratorObservation ?? "",
       profileUpdate: {
         addNaturalTone: Array.isArray(profileUpdate.addNaturalTone) ? profileUpdate.addNaturalTone : [],

@@ -39,8 +39,11 @@ export async function generateEcho(req, res, openai) {
     }
 
     const parsed = JSON.parse(content);
+    // Keep the established wire response even when the model only supplies metadata.
+    const metadataOnly = req.body.metadataOnly === true;
+    const narrative = metadataOnly ? req.body.transcript : parsed?.echo;
     if (typeof parsed?.title !== "string" || !parsed.title.trim() ||
-        typeof parsed.echo !== "string" || !parsed.echo.trim() ||
+        typeof narrative !== "string" || !narrative.trim() ||
         completion.choices[0].finish_reason === "length") {
       return res.status(502).json({ error: "Incomplete Echo response." });
     }
@@ -52,7 +55,7 @@ export async function generateEcho(req, res, openai) {
     // A translated name can occur only in the edited text. Keep either spelling
     // without admitting unrelated metadata or fragments of longer words.
     const fold = value => value.normalize("NFC").toLowerCase().replace(/\s+/gu, " ").trim();
-    const sources = [fold(req.body.transcript), fold(parsed.echo)];
+    const sources = [fold(req.body.transcript), fold(narrative)];
     const summary = typeof parsed.summary === "string" ? parsed.summary : "";
     const present = value => {
       if (typeof value !== "string" || !value.trim()) return false;
@@ -74,8 +77,8 @@ export async function generateEcho(req, res, openai) {
 
     return res.json({
       title: parsed.title,
-      echo: parsed.echo,
-      summary: req.body.narrativeStyle ? datedSummary(summary, parsed.echo) : summary,
+      echo: narrative,
+      summary: req.body.narrativeStyle && !metadataOnly ? datedSummary(summary, narrative) : summary,
       tags: Array.isArray(parsed.tags) ? parsed.tags : [],
       people: mentions(parsed.people),
       places: mentions(parsed.places),

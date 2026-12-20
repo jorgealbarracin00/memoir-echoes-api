@@ -54,13 +54,13 @@ test("earlier clients still generate without biography, with their language note
   }
 });
 
-test("concise targets adapt to length, short anecdotes and Chinese", () => {
+test("concise guidance adapts without a fixed percentage or paragraph count", () => {
   const instructions = (transcript, echoLanguage = "English") => echoMessages({
     ...request, transcript, echoLanguage, narrativeStyle: "conciseReflection",
   }, false).at(-1).content;
   assert.match(instructions("I came home."), /already brief/);
-  assert.match(instructions("word ".repeat(200)), /90–130 words/);
-  assert.match(instructions("回家".repeat(100), "Simplified Chinese"), /90–130 Chinese characters/);
+  assert.match(instructions("word ".repeat(200)), /natural paragraphs/);
+  assert.doesNotMatch(instructions("回家".repeat(100), "Simplified Chinese"), /single compact|[0-9]+–[0-9]+/);
   assert.doesNotMatch(echoMessages(request, false).at(-1).content, /CONCISE REFLECTION:/);
 });
 
@@ -103,10 +103,10 @@ test("invalid styles never reach the provider and failures never return private 
   }
 });
 
-test("Preserve Original translates the body and keeps a separate language for every tag", () => {
+test("Legacy Preserve Original translates the body and keeps a separate language for every tag", () => {
   const body = { ...request, transcript: "Fui al mercado.", narrativeStyle: "preserveOriginal" };
   const instructions = echoMessages(body, true)[0].content;
-  assert.match(instructions, /translate the entire echo field into English, even in Preserve Original/);
+  assert.match(instructions, /translate the entire echo field into English/);
   assert.match(instructions, /language of each tag is Spanish/);
 });
 
@@ -186,5 +186,46 @@ test("do not select an arbitrary sentence when a year recurs or the summary is u
   for (const summary of ["We moved in 1981.", "We bought a house."]) {
     const result = await run({ ...request, transcript: echo }, { title: "Home", echo, summary });
     assert.equal(result.data.summary, summary);
+  }
+});
+
+test("metadata-only requests cannot replace the submitted words or translate them", async () => {
+  const transcript = "  Yesterday, I cooked some lamb cutlets with potatoes for my daughter.\r\n\n¡Sí!  還有 🌏\t\n";
+  const body = { ...request, narrativeStyle: "preserveOriginal", metadataOnly: true, transcript,
+    echoLanguage: "Spanish", bookLanguage: "Simplified Chinese" };
+  for (const echo of [undefined, "A very different story.", ""]) {
+    const result = await run(body, { title: "Una cena", summary: "Preparé la cena.", tags: ["晚餐"], echo });
+    assert.equal(result.code, 200);
+    assert.equal(result.data.echo, transcript);
+    assert.deepEqual(result.data.tags, ["晚餐"]);
+    const prompt = result.calls[0].messages;
+    assert.deepEqual(JSON.parse(prompt[1].content), { transcript });
+    assert.match(prompt[0].content, /tags in Simplified Chinese/);
+    assert.doesNotMatch(JSON.stringify(prompt), /copyedit closely|write the requested style|translate the entire|reflective|warm|mood/i);
+    assert.match(prompt.at(-1).content, /metadata only/);
+  }
+  assert.equal((await run({ ...request, metadataOnly: true }, {})).code, 400);
+});
+
+test("input tone is never injected, including for legacy callers, and paragraphs survive", async () => {
+  for (const narrativeStyle of ["literaryNarrative", "conciseReflection"]) {
+    const echo = "First thought.\n\nA different one.\n\nAnd the last.";
+    const body = { ...request, narrativeStyle };
+    const a = await run(body, { title: "Story", echo });
+    assert.equal(a.data.echo, echo);
+    for (const mood of ["funny","philosophical","warm","reflective",undefined]) {
+      assert.deepEqual(echoMessages({ ...body, mood }, true), a.calls[0].messages);
+    }
+    assert.doesNotMatch(JSON.stringify(a.calls[0].messages), /mood|warm|reflective/i);
+  }
+  const old = await run({ ...request, narrativeStyle: "preserveOriginal" }, { title: "Uno", echo: "Legacy response" });
+  assert.equal(old.data.echo, "Legacy response");
+});
+
+test("spoken corrections are resolved, never turned into an event or belief", () => {
+  for (const narrativeStyle of ["literaryNarrative", "conciseReflection"]) {
+    const task = echoMessages({ ...request, narrativeStyle }, true).at(-1).content;
+    assert.match(task, /Delete the abandoned guess/);
+    assert.match(task, /Retain deliberate emphasis/);
   }
 });
